@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { pinyin } from 'pinyin-pro';
@@ -30,6 +30,7 @@ import {
   UserSettings,
 } from './types';
 import { FolderPortalCard } from './components/FolderPortalCard';
+import { SysMonStrip } from './components/SysMonStrip';
 
 type SearchResultItem =
   | { kind: 'app'; app: AppEntry }
@@ -51,6 +52,58 @@ function matchWithPinyin(text: string, query: string): boolean {
   }
   return false;
 }
+
+const ClockBlock: React.FC = memo(() => {
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 10000);
+    return () => window.clearInterval(t);
+  }, []);
+  const timeStr = now.toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  const dateStr = now.toLocaleDateString('zh-CN', {
+    month: 'numeric',
+    day: 'numeric',
+    weekday: 'short',
+  });
+  return (
+    <div className="clock-block">
+      <span className="clock-time">{timeStr}</span>
+      <span className="clock-date">{dateStr}</span>
+    </div>
+  );
+});
+
+const AppTile: React.FC<{
+  app: AppEntry;
+  onLaunch: (app: AppEntry) => void;
+  onContext: (e: React.MouseEvent, app: AppEntry) => void;
+}> = memo(({ app, onLaunch, onContext }) => (
+  <button
+    className="app-tile"
+    onClick={() => onLaunch(app)}
+    onContextMenu={(e) => onContext(e, app)}
+    title={`${app.name}\n点击启动 · 右键置顶/管理员运行/隐藏`}
+  >
+    {app.pinned && (
+      <span className="tile-pin-dot">
+        <Pin size={11} fill="currentColor" />
+      </span>
+    )}
+    {app.clicks > 0 && <span className="tile-heat-badge">{app.clicks}</span>}
+    <div className="app-icon-box">
+      {app.icon ? (
+        <img src={app.icon} alt={app.name} decoding="async" />
+      ) : (
+        <AppWindow size={22} color="#38bdf8" />
+      )}
+    </div>
+    <span className="app-tile-name">{app.name}</span>
+  </button>
+));
 
 export const App: React.FC = () => {
   const [apps, setApps] = useState<AppEntry[]>([]);
@@ -80,14 +133,7 @@ export const App: React.FC = () => {
     app: AppEntry;
   } | null>(null);
 
-  const [now, setNow] = useState<Date>(() => new Date());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Live clock
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 10000);
-    return () => window.clearInterval(t);
-  }, []);
 
   // Close context menu on click outside
   useEffect(() => {
@@ -111,15 +157,23 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const refreshApps = async () => {
+  const loadWallpaper = useCallback(async (blurPx: number) => {
+    try {
+      const wp = await invoke<string | null>('get_desktop_wallpaper', { blurPx });
+      if (wp) setWallpaperUrl(wp);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshApps = async (blurPxOverride?: number) => {
     setScanning(true);
     try {
-      const [list, wp] = await Promise.all([
+      const [list] = await Promise.all([
         invoke<AppEntry[]>('scan_apps'),
-        invoke<string | null>('get_desktop_wallpaper'),
+        loadWallpaper(blurPxOverride ?? settings.wallpaper_blur),
       ]);
       setApps(list);
-      if (wp) setWallpaperUrl(wp);
     } finally {
       setScanning(false);
     }
@@ -142,7 +196,7 @@ export const App: React.FC = () => {
       ]);
       setMonitors(m);
       setSettings(s);
-      await Promise.all([refreshApps(), refreshPortalsAndHot()]);
+      await Promise.all([refreshApps(s.wallpaper_blur), refreshPortalsAndHot()]);
     })();
   }, []);
 
@@ -214,7 +268,7 @@ export const App: React.FC = () => {
         a.name.toLowerCase().localeCompare(b.name.toLowerCase())
     );
 
-  const handleLaunchApp = async (app: AppEntry, asAdmin = false) => {
+  const handleLaunchApp = useCallback(async (app: AppEntry, asAdmin = false) => {
     try {
       const stat = await invoke<ItemStat>('launch_app_entry', {
         id: app.id,
@@ -241,7 +295,12 @@ export const App: React.FC = () => {
     } catch (e) {
       console.error(e);
     }
-  };
+  }, []);
+
+  const handleTileContext = useCallback((e: React.MouseEvent, app: AppEntry) => {
+    e.preventDefault();
+    setCtxMenu({ x: e.clientX, y: e.clientY, app });
+  }, []);
 
   const handleOpenFolder = async (path: string, inTerminal = false) => {
     if (inTerminal) {
@@ -288,6 +347,9 @@ export const App: React.FC = () => {
     const next = { ...settings, ...patch };
     setSettings(next);
     await invoke('update_settings', { settings: next });
+    if (patch.wallpaper_blur !== undefined) {
+      await loadWallpaper(patch.wallpaper_blur);
+    }
   };
 
   const handleAddPortal = async () => {
@@ -318,17 +380,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const timeStr = now.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
-  const dateStr = now.toLocaleDateString('zh-CN', {
-    month: 'numeric',
-    day: 'numeric',
-    weekday: 'short',
-  });
-
   // Bezel-aware multi-monitor split calculation
   const spanLayout = useMemo(() => {
     if (settings.monitor_index !== 999 || monitors.length < 2) {
@@ -349,10 +400,7 @@ export const App: React.FC = () => {
   const topBarNode = (
     <>
       <header className="top-bar">
-        <div className="clock-block">
-          <span className="clock-time">{timeStr}</span>
-          <span className="clock-date">{dateStr}</span>
-        </div>
+        <ClockBlock />
 
         {/* Instant Search */}
         <div className="search-wrap">
@@ -487,13 +535,15 @@ export const App: React.FC = () => {
 
           <button
             className="pill-btn"
-            onClick={refreshApps}
+            onClick={() => refreshApps()}
             title="重新扫描全部应用与实时壁纸"
           >
             <RefreshCw size={13} className={scanning ? 'spin' : ''} />
           </button>
         </div>
       </header>
+
+      <SysMonStrip onOpenDrive={(p) => handleOpenFolder(p)} />
 
       {showOpacityBar && (
         <div
@@ -586,7 +636,7 @@ export const App: React.FC = () => {
           <button
             key={tab}
             className={`filter-tab ${activeTab === tab ? 'active' : ''}`}
-            onClick={() => setActiveTab(tab)}
+            onClick={() => startTransition(() => setActiveTab(tab))}
           >
             {tab}
           </button>
@@ -595,33 +645,12 @@ export const App: React.FC = () => {
 
       <div className={`app-grid ${settings.compact_mode ? 'compact' : ''}`}>
         {visibleApps.map((app) => (
-          <button
+          <AppTile
             key={app.id}
-            className="app-tile"
-            onClick={() => handleLaunchApp(app)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setCtxMenu({ x: e.clientX, y: e.clientY, app });
-            }}
-            title={`${app.name}\n点击启动 · 右键置顶/管理员运行/隐藏`}
-          >
-            {app.pinned && (
-              <span className="tile-pin-dot">
-                <Pin size={11} fill="currentColor" />
-              </span>
-            )}
-            {app.clicks > 0 && (
-              <span className="tile-heat-badge">{app.clicks}</span>
-            )}
-            <div className="app-icon-box">
-              {app.icon ? (
-                <img src={app.icon} alt={app.name} />
-              ) : (
-                <AppWindow size={22} color="#38bdf8" />
-              )}
-            </div>
-            <span className="app-tile-name">{app.name}</span>
-          </button>
+            app={app}
+            onLaunch={handleLaunchApp}
+            onContext={handleTileContext}
+          />
         ))}
       </div>
     </section>
@@ -692,13 +721,12 @@ export const App: React.FC = () => {
       className="desk-shell"
       style={spanLayout ? { padding: '16px 4px' } : undefined}
     >
-      {/* Real Windows Wallpaper Fusion Layer */}
+      {/* Real Windows Wallpaper Fusion Layer (pre-blurred once in Rust -> zero CPU blur repaint lag!) */}
       {settings.show_wallpaper && wallpaperUrl && (
         <div
           className="wallpaper-layer"
           style={{
             backgroundImage: `url("${wallpaperUrl}")`,
-            filter: `blur(${settings.wallpaper_blur}px) saturate(1.12)`,
           }}
         />
       )}

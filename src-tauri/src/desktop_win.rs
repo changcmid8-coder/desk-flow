@@ -231,8 +231,9 @@ pub fn send_to_bottom(hwnd_val: isize) {
     }
 }
 
-/// Read the current Windows desktop wallpaper image as a data URI
-pub fn get_desktop_wallpaper_data_url() -> Option<String> {
+/// Read and optionally pre-blur the current Windows desktop wallpaper image as a lightweight JPEG data URI.
+/// Pre-blurring in Rust eliminates expensive per-frame CSS software blur repaints in WebView2.
+pub fn get_desktop_wallpaper_data_url(blur_px: f32) -> Option<String> {
     let mut buf = [0u16; 520];
     let mut path_opt: Option<PathBuf> = None;
 
@@ -253,7 +254,6 @@ pub fn get_desktop_wallpaper_data_url() -> Option<String> {
         }
     }
 
-    // Fallback to Windows TranscodedWallpaper cache
     if path_opt.is_none() {
         if let Ok(appdata) = std::env::var("APPDATA") {
             let cached = PathBuf::from(appdata)
@@ -270,16 +270,19 @@ pub fn get_desktop_wallpaper_data_url() -> Option<String> {
         return None;
     }
 
-    // Downscale wallpaper to max 1600x900 JPEG to minimize WebView2 GPU texture & RAM usage
     if let Ok(img) = image::load_from_memory(&bytes) {
-        let resized = if img.width() > 1600 || img.height() > 900 {
-            img.thumbnail(1600, 900)
+        let resized = if img.width() > 1440 || img.height() > 900 {
+            img.thumbnail(1440, 900)
         } else {
             img
         };
+        let mut rgb = resized.to_rgb8();
+        if blur_px > 0.2 {
+            rgb = image::imageops::fast_blur(&rgb, blur_px.min(18.0));
+        }
         let mut out = Vec::new();
         let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
-        if encoder.encode_image(&resized.to_rgb8()).is_ok() {
+        if encoder.encode_image(&rgb).is_ok() {
             return Some(format!("data:image/jpeg;base64,{}", STANDARD.encode(out)));
         }
     }

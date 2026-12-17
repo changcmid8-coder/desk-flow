@@ -2,11 +2,13 @@ mod db;
 mod desktop_win;
 mod folders;
 mod scanner;
+mod sysmon;
 
 use db::{AppDb, FolderPortal, ItemStat, UserSettings};
 use desktop_win::MonitorInfo;
 use folders::{FsEntry, SubfolderHit};
 use scanner::AppEntry;
+use sysmon::{SysMonState, SystemMetrics};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem};
@@ -15,7 +17,13 @@ use tauri::{Manager, RunEvent, State, WindowEvent};
 
 struct AppState {
     db: AppDb,
+    sysmon: SysMonState,
     icons_hidden: Arc<AtomicBool>,
+}
+
+#[tauri::command]
+fn get_system_metrics(state: State<'_, AppState>) -> SystemMetrics {
+    state.sysmon.snapshot()
 }
 
 #[tauri::command]
@@ -24,8 +32,8 @@ fn get_monitors() -> Vec<MonitorInfo> {
 }
 
 #[tauri::command]
-fn get_desktop_wallpaper() -> Option<String> {
-    desktop_win::get_desktop_wallpaper_data_url()
+fn get_desktop_wallpaper(blur_px: Option<f32>) -> Option<String> {
+    desktop_win::get_desktop_wallpaper_data_url(blur_px.unwrap_or(4.0))
 }
 
 #[tauri::command]
@@ -193,11 +201,13 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             db,
+            sysmon: SysMonState::new(),
             icons_hidden: icons_hidden.clone(),
         })
         .invoke_handler(tauri::generate_handler![
             get_monitors,
             get_desktop_wallpaper,
+            get_system_metrics,
             attach_monitor,
             set_native_desktop_icons,
             scan_apps,

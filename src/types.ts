@@ -65,3 +65,29 @@ export interface UserSettings {
   show_wallpaper: boolean;
   wallpaper_blur: number;
 }
+
+export interface DiskMetric {
+  mount: string;
+  total_gb: number;
+  used_gb: number;
+  free_gb: number;
+  usage_pct: number;
+}
+
+export interface GpuMetric {
+  available: boolean;
+  name: string;
+  usage_pct: number;
+  temp_c?: number | null;
+  vram_used_mb?: number | null;
+  vram_total_mb?: number | null;
+}
+
+export interface SystemMetrics {
+  cpu_pct: number;
+  mem_used_gb: number;
+  mem_total_gb: number;
+  mem_pct: number;
+  gpu: GpuMetric;
+  disks: DiskMetric[];
+}
